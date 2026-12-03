@@ -254,3 +254,55 @@ def restore_latest_backup(
     latest = session.existing_backups[0]
     restore_backup(latest)
     return open_save_file(session.file_path, plugin_manager)
+
+
+def format_change_summary(session: OpenSaveSession) -> str:
+    """Render a human-readable before/after summary without private telemetry."""
+    diffs = compute_diffs(session.original_save, session.working_save)
+    lines = [
+        "Open Save Studio — Change Summary",
+        "==================================",
+        f"File: {session.file_path.name}",
+        f"Format: {session.working_save.format_name} (Version {session.working_save.format_version})",
+        f"Plugin: {session.plugin.metadata.display_name} ({session.plugin.metadata.plugin_id})",
+        f"Modified fields: {len(diffs)}",
+        "",
+    ]
+    if not diffs:
+        lines.append("No editable fields have changed from the opened save.")
+    else:
+        for diff in diffs:
+            lines.append(f"- {diff.label} ({diff.key}):")
+            lines.append(f"    Before: {diff.before!r}")
+            lines.append(f"    After:  {diff.after!r}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def export_change_summary(session: OpenSaveSession, destination_path: Path) -> Path:
+    """Atomically write the human-readable change summary to destination_path."""
+    summary_text = format_change_summary(session)
+    tmp_path: Path | None = None
+    try:
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=destination_path.parent,
+            prefix=".tmp_oss_summary_",
+            suffix=".part",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(summary_text.encode("utf-8"))
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, destination_path)
+        tmp_path = None
+        return destination_path
+    except OSError as exc:
+        raise SaveStudioError(
+            f"Could not export change summary to '{destination_path}': {exc}"
+        ) from exc
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)

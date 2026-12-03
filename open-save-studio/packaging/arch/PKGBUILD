@@ -1,0 +1,40 @@
+# Maintainer: Open Save Studio Contributors
+pkgname=open-save-studio
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Safe, local-only plugin-based save file inspector and editor"
+arch=('any')
+url="https://github.com/"
+license=('Apache-2.0')
+depends=('python>=3.11' 'pyside6' 'xcb-util-cursor' 'libxkbcommon-x11')
+checkdepends=('python>=3.11')
+
+check() {
+  local src_root
+  src_root="$(cd "${startdir}/../.." && pwd)"
+  PYTHONPATH="${src_root}" python -m unittest discover -s "${src_root}/tests" -t "${src_root}" -v
+}
+
+package() {
+  local src_root
+  src_root="$(cd "${startdir}/../.." && pwd)"
+
+  install -d "${pkgdir}/usr/lib/open-save-studio"
+  cp -a "${src_root}/app" "${pkgdir}/usr/lib/open-save-studio/"
+  cp -a "${src_root}/plugins" "${pkgdir}/usr/lib/open-save-studio/"
+  install -d "${pkgdir}/usr/lib/open-save-studio/tests/fixtures"
+  install -Dm644 "${src_root}/tests/fixtures/sample_save.json" \
+    "${pkgdir}/usr/lib/open-save-studio/tests/fixtures/sample_save.json"
+  install -Dm644 "${src_root}/run_app.py" "${pkgdir}/usr/lib/open-save-studio/run_app.py"
+  install -Dm644 "${src_root}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 "${src_root}/packaging/open-save-studio.desktop" \
+    "${pkgdir}/usr/share/applications/open-save-studio.desktop"
+
+  install -d "${pkgdir}/usr/bin"
+  cat <<'EOF' > "${pkgdir}/usr/bin/open-save-studio"
+#!/usr/bin/env sh
+export PYTHONPATH="/usr/lib/open-save-studio${PYTHONPATH:+:$PYTHONPATH}"
+exec python /usr/lib/open-save-studio/run_app.py "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/open-save-studio"
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Open Save Studio
+Comment=Local-only plugin-based game save inspector and editor
+Exec=open-save-studio
+Terminal=false
+Categories=Utility;Game;
+StartupNotify=true

@@ -1,0 +1,137 @@
+name: Build & Release Open Save Studio
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional release tag name if triggered manually (e.g. v0.2.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Syntax check all Python files
+        working-directory: open-save-studio
+        run: |
+          python -m py_compile run_app.py scripts/build_native.py
+          python -m unittest discover -s tests -v
+
+  build-native:
+    name: Build Native Bundle (${{ matrix.target }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            archive_ext: tar.gz
+          - os: windows-latest
+            target: windows-x86_64
+            archive_ext: zip
+          - os: macos-latest
+            target: macos-universal
+            archive_ext: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        working-directory: open-save-studio
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller>=6.6.0
+
+      - name: Build standalone native app
+        working-directory: open-save-studio
+        run: python scripts/build_native.py
+
+      - name: Package Linux archive (Mabox / Arch / Ubuntu compatible)
+        if: runner.os == 'Linux'
+        working-directory: open-save-studio/dist
+        run: |
+          cp ../packaging/open-save-studio.desktop OpenSaveStudio/
+          cp ../README.md OpenSaveStudio/
+          tar -czf "open-save-studio-${{ matrix.target }}.tar.gz" OpenSaveStudio
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: open-save-studio/dist
+        run: |
+          Copy-Item ..\README.md OpenSaveStudio\
+          Compress-Archive -Path OpenSaveStudio -DestinationPath "open-save-studio-${{ matrix.target }}.zip"
+
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        working-directory: open-save-studio/dist
+        run: |
+          cp ../README.md OpenSaveStudio/
+          if [ -d "OpenSaveStudio.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent OpenSaveStudio.app "open-save-studio-${{ matrix.target }}.zip"
+          else
+            zip -r "open-save-studio-${{ matrix.target }}.zip" OpenSaveStudio
+          fi
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-save-studio-${{ matrix.target }}
+          path: open-save-studio/dist/open-save-studio-${{ matrix.target }}.*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-native
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all built bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release and attach native downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag_name }}
+        run: |
+          gh release create "$TAG_NAME" release-assets/* \
+            --title "Open Save Studio $TAG_NAME" \
+            --notes "Standalone native desktop builds for Linux (Mabox/Manjaro/Ubuntu), Windows, and macOS, plus SHA256SUMS.txt. On Mabox/Arch Linux, make sure \`xcb-util-cursor\` and \`libxkbcommon-x11\` are installed via \`pacman\`."

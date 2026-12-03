@@ -33,15 +33,21 @@ from app.backup_manager import find_backups_for
 from app.file_workflow import (
     OpenSaveSession,
     compute_diffs,
+    export_change_summary,
     open_save_file,
     replace_original_file,
     restore_latest_backup,
     save_as_new_file,
 )
+from app.history import EditHistory
 from app.logging_utils import get_log_file_path
 from app.models import FieldDiff, FieldSchema, SaveStudioError
 from app.plugin_manager import PluginManager
-from app.validation import sanitize_filename
+from app.validation import parse_int_input, sanitize_filename
+
+
+INT32_MIN = -(2**31)
+INT32_MAX = 2**31 - 1
 
 
 class PreviewChangesDialog(QDialog):
@@ -91,11 +97,13 @@ class MainWindow(QMainWindow):
     def __init__(self, demo_fixture_path: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Open Save Studio")
-        self.resize(960, 720)
+        self.resize(1040, 740)
 
         self._plugin_manager = PluginManager()
         self._session: OpenSaveSession | None = None
+        self._history: EditHistory | None = None
         self._edit_enabled = False
+        self._updating_widgets = False
         self._demo_fixture_path = demo_fixture_path
         self._field_widgets: dict[str, QWidget] = {}
         self._field_rows: dict[str, QWidget] = {}
@@ -112,8 +120,9 @@ class MainWindow(QMainWindow):
 
         # Honest compatibility & local privacy banner
         notice = QLabel(
-            "Local-only save inspector. Only verified plugins are supported (currently: "
-            "OpenSave Demo 1 fictional sample). Unknown formats remain unsupported and are never guessed."
+            "Local-only save inspector. Only verified plugins are supported: "
+            "OpenSave Demo 1 (fictional JSON) and Minecraft Java Edition NBT (.dat/.nbt). "
+            "Unknown formats remain unsupported and are never guessed."
         )
         notice.setWordWrap(True)
         notice.setStyleSheet(
@@ -122,7 +131,7 @@ class MainWindow(QMainWindow):
         )
         root_layout.addWidget(notice)
 
-        # Top action bar
+        # Primary file & editing action bar
         action_bar = QHBoxLayout()
         self._open_btn = QPushButton("Open Save File...")
         self._open_btn.clicked.connect(self._on_open_file)
@@ -139,9 +148,21 @@ class MainWindow(QMainWindow):
         self._toggle_edit_btn.clicked.connect(self._on_enable_editing)
         action_bar.addWidget(self._toggle_edit_btn)
 
+        self._undo_btn = QPushButton("Undo")
+        self._undo_btn.clicked.connect(self._on_undo)
+        action_bar.addWidget(self._undo_btn)
+
+        self._redo_btn = QPushButton("Redo")
+        self._redo_btn.clicked.connect(self._on_redo)
+        action_bar.addWidget(self._redo_btn)
+
         self._preview_btn = QPushButton("Preview Changes")
         self._preview_btn.clicked.connect(self._on_preview_changes)
         action_bar.addWidget(self._preview_btn)
+
+        self._export_summary_btn = QPushButton("Export Summary...")
+        self._export_summary_btn.clicked.connect(self._on_export_summary)
+        action_bar.addWidget(self._export_summary_btn)
 
         self._save_as_btn = QPushButton("Save As...")
         self._save_as_btn.clicked.connect(self._on_save_as)
@@ -270,22 +291,29 @@ class MainWindow(QMainWindow):
 
         self._fields_layout.addWidget(editable_group)
 
-        if working.preserved_unknown:
+        visible_unknown = {
+            scope: entries
+            for scope, entries in working.preserved_unknown.items()
+            if not scope.startswith("_") and isinstance(entries, dict) and entries
+        }
+        if visible_unknown:
             unknown_group = QGroupBox(
                 "Preserved Unknown Fields (Read-Only — Meaning Undocumented)"
             )
             unknown_layout = QFormLayout(unknown_group)
-            for scope, entries in working.preserved_unknown.items():
-                if isinstance(entries, dict):
-                    for key, val in entries.items():
-                        val_label = QLabel(json.dumps(val, ensure_ascii=False))
-                        val_label.setTextInteractionFlags(
-                            Qt.TextInteractionFlag.TextSelectableByMouse
-                        )
-                        val_label.setStyleSheet("color: #334155;")
-                        unknown_layout.addRow(f"{scope}.{key}:", val_label)
+            for scope, entries in visible_unknown.items():
+                for key, val in entries.items():
+                    val_label = QLabel(
+                        val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+                    )
+                    val_label.setTextInteractionFlags(
+                        Qt.TextInteractionFlag.TextSelectableByMouse
+                    )
+                    val_label.setStyleSheet("color: #334155;")
+                    val_label.setWordWrap(True)
+                    unknown_layout.addRow(f"{scope}.{key}:", val_label)
             note = QLabel(
-                "These fields are not part of the documented schema. Open Save Studio preserves them unchanged and does not guess what they mean."
+                "These fields are preserved unchanged when saving. Open Save Studio never guesses or drops undocumented data."
             )
             note.setWordWrap(True)
             note.setStyleSheet("color: #64748b; font-size: 11px;")
@@ -296,8 +324,16 @@ class MainWindow(QMainWindow):
 
     def _create_field_control(self, schema: FieldSchema, value: Any) -> QWidget:
         is_disabled = (not self._edit_enabled) or schema.read_only
+        fits_spinbox = (
+            schema.field_type == "int"
+            and schema.min_value >= INT32_MIN
+            and schema.max_value <= INT32_MAX
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and INT32_MIN <= value <= INT32_MAX
+        )
 
-        if schema.field_type == "int":
+        if fits_spinbox:
             spin = QSpinBox()
             spin.setRange(schema.min_value, schema.max_value)
             spin.setValue(int(value))
@@ -309,19 +345,61 @@ class MainWindow(QMainWindow):
 
         line = QLineEdit()
         line.setText(str(value))
-        line.setMaxLength(schema.max_length)
+        if schema.field_type == "str":
+            line.setMaxLength(schema.max_length)
         line.setReadOnly(is_disabled)
         line.textChanged.connect(
-            lambda new_text, k=schema.key: self._on_value_edited(k, new_text)
+            lambda new_text, k=schema.key, ft=schema.field_type: self._on_value_edited(
+                k, parse_int_input(new_text) if ft == "int" else new_text
+            )
         )
         return line
 
+    def _sync_widgets_from_working(self) -> None:
+        if self._session is None:
+            return
+        self._updating_widgets = True
+        try:
+            for schema in self._session.working_save.schemas:
+                widget = self._field_widgets.get(schema.key)
+                val = self._session.working_save.values.get(schema.key)
+                if isinstance(widget, QSpinBox) and isinstance(val, int):
+                    widget.setValue(val)
+                elif isinstance(widget, QLineEdit):
+                    widget.setText(str(val))
+        finally:
+            self._updating_widgets = False
+
     def _on_value_edited(self, key: str, new_value: Any) -> None:
-        if self._session is None or not self._edit_enabled:
+        if self._session is None or not self._edit_enabled or self._updating_widgets:
             return
         self._session.working_save.values[key] = new_value
+        if self._history is not None:
+            self._history.push(self._session.working_save.values)
         self._update_validation_banner()
         self._refresh_action_buttons()
+
+    def _on_undo(self) -> None:
+        if self._session is None or self._history is None or not self._edit_enabled:
+            return
+        prev = self._history.undo()
+        if prev is None:
+            return
+        self._session.working_save.values = prev
+        self._sync_widgets_from_working()
+        self._refresh_action_buttons()
+        self.statusBar().showMessage("Undid last field edit.")
+
+    def _on_redo(self) -> None:
+        if self._session is None or self._history is None or not self._edit_enabled:
+            return
+        nxt = self._history.redo()
+        if nxt is None:
+            return
+        self._session.working_save.values = nxt
+        self._sync_widgets_from_working()
+        self._refresh_action_buttons()
+        self.statusBar().showMessage("Redid field edit.")
 
     def _update_validation_banner(self) -> bool:
         if self._session is None:
@@ -356,9 +434,14 @@ class MainWindow(QMainWindow):
         has_session = self._session is not None
         is_valid = self._update_validation_banner() if has_session else False
         has_backups = bool(self._session and self._session.existing_backups)
+        can_undo = bool(self._edit_enabled and self._history and self._history.can_undo())
+        can_redo = bool(self._edit_enabled and self._history and self._history.can_redo())
 
         self._toggle_edit_btn.setEnabled(has_session and not self._edit_enabled)
+        self._undo_btn.setEnabled(can_undo)
+        self._redo_btn.setEnabled(can_redo)
         self._preview_btn.setEnabled(has_session)
+        self._export_summary_btn.setEnabled(has_session)
         self._save_as_btn.setEnabled(has_session and is_valid)
         self._replace_btn.setEnabled(has_session and is_valid)
         self._restore_btn.setEnabled(has_session and has_backups)
@@ -415,6 +498,7 @@ class MainWindow(QMainWindow):
             return
 
         self._session = session
+        self._history = EditHistory(session.working_save.values)
         self._edit_enabled = False
         self._refresh_ui_state()
         self.statusBar().showMessage(
@@ -428,7 +512,7 @@ class MainWindow(QMainWindow):
             self,
             "Open Local Save File",
             str(Path.home()),
-            "Save Files (*.json *.sav *.*);;All Files (*)",
+            "Save Files (*.json *.dat *.nbt *.sav *.*);;All Files (*)",
         )
         if not selected:
             return
@@ -455,6 +539,32 @@ class MainWindow(QMainWindow):
         dialog = PreviewChangesDialog(self._session.file_path.name, diffs, self)
         dialog.exec()
 
+    def _on_export_summary(self) -> None:
+        if self._session is None:
+            return
+        orig = self._session.file_path
+        safe_stem = sanitize_filename(orig.stem, fallback="save")
+        suggested = orig.parent / f"{safe_stem}.changes.txt"
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Human-Readable Change Summary",
+            str(suggested),
+            "Text Files (*.txt);;Markdown Files (*.md);;All Files (*)",
+        )
+        if not selected:
+            return
+        try:
+            dest = export_change_summary(self._session, Path(selected))
+        except SaveStudioError as exc:
+            QMessageBox.critical(self, "Export Summary Failed", str(exc))
+            return
+        self.statusBar().showMessage(f"Exported change summary to '{dest.name}'.")
+        QMessageBox.information(
+            self,
+            "Summary Exported",
+            f"Change summary written safely to:\n{dest}",
+        )
+
     def _on_save_as(self) -> None:
         if self._session is None or not self._update_validation_banner():
             return
@@ -468,7 +578,7 @@ class MainWindow(QMainWindow):
             self,
             "Save Edited Copy As...",
             str(suggested_path),
-            "JSON Save Files (*.json);;All Files (*)",
+            "Save Files (*.json *.dat *.nbt);;All Files (*)",
         )
         if not selected:
             return
@@ -522,6 +632,8 @@ class MainWindow(QMainWindow):
 
         self._session.original_save = self._session.working_save.clone()
         self._session.existing_backups = find_backups_for(orig)
+        if self._history is not None:
+            self._history.reset(self._session.working_save.values)
         self._refresh_ui_state()
         self.statusBar().showMessage(result.message)
         QMessageBox.information(self, "Original File Replaced Safely", result.message)
@@ -551,6 +663,7 @@ class MainWindow(QMainWindow):
             return
 
         self._session = restored_session
+        self._history = EditHistory(restored_session.working_save.values)
         self._edit_enabled = False
         self._refresh_ui_state()
         self.statusBar().showMessage(
@@ -561,6 +674,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard_if_dirty():
             return
         self._session = None
+        self._history = None
         self._edit_enabled = False
         self._search_input.clear()
         self._refresh_ui_state()

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-save-studio"
+version = "0.2.0"
+description = "Safe, local-only plugin-based desktop inspector and editor for documented game save formats."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6.0",
+]
+
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.6.0",
+]
+
+[project.gui-scripts]
+open-save-studio = "run_app:main"
+
+[tool.setuptools]
+py-modules = ["run_app"]
+
+[tool.setuptools.packages.find]
+include = ["app*", "plugins*"]

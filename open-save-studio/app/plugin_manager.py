@@ -1,4 +1,4 @@
-"""Plugin registry and safe format detection."""
+"""Plugin registry, enable/disable management, and safe format detection."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from app.models import DetectionMatch, PluginMetadata
 from plugins.base import SavePlugin
 from plugins.fictional_sample.plugin import OpenSaveDemo1Plugin
+from plugins.nbt_java.plugin import JavaNbtPlugin
 
 
 CONFIDENCE_RANK = {
@@ -30,12 +31,27 @@ class PluginManager:
 
     def __init__(self, plugins: list[SavePlugin] | None = None) -> None:
         self._plugins: list[SavePlugin] = (
-            list(plugins) if plugins is not None else [OpenSaveDemo1Plugin()]
+            list(plugins)
+            if plugins is not None
+            else [OpenSaveDemo1Plugin(), JavaNbtPlugin()]
         )
+        self._disabled_ids: set[str] = set()
 
     def list_plugins(self) -> list[PluginMetadata]:
         """Return metadata for every registered plugin."""
         return [p.metadata for p in self._plugins]
+
+    def disable_plugin(self, plugin_id: str) -> None:
+        """Disable a plugin by ID so detect_format skips it cleanly."""
+        self._disabled_ids.add(plugin_id)
+
+    def enable_plugin(self, plugin_id: str) -> None:
+        """Re-enable a previously disabled plugin."""
+        self._disabled_ids.discard(plugin_id)
+
+    def is_enabled(self, plugin_id: str) -> bool:
+        """Return True if plugin_id is currently enabled."""
+        return plugin_id not in self._disabled_ids
 
     def get_by_id(self, plugin_id: str) -> SavePlugin | None:
         """Look up a registered plugin by its stable identifier."""
@@ -47,9 +63,11 @@ class PluginManager:
     def detect_format(
         self, file_name: str, raw_bytes: bytes
     ) -> PluginDetectionResult | None:
-        """Ask plugins to identify raw_bytes using safe indicators only."""
+        """Ask enabled plugins to identify raw_bytes using safe indicators only."""
         matches: list[PluginDetectionResult] = []
         for plugin in self._plugins:
+            if not self.is_enabled(plugin.metadata.plugin_id):
+                continue
             try:
                 match = plugin.detect(file_name, raw_bytes)
             except Exception:

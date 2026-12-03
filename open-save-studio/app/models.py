@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -83,16 +84,8 @@ class ParsedSave:
             format_version=self.format_version,
             schemas=list(self.schemas),
             values=dict(self.values),
-            preserved_unknown=_deep_copy_json_safe(self.preserved_unknown),
+            preserved_unknown=copy.deepcopy(self.preserved_unknown),
         )
-
-
-def _deep_copy_json_safe(obj: Any) -> Any:
-    if isinstance(obj, dict):
-        return {k: _deep_copy_json_safe(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_deep_copy_json_safe(v) for v in obj]
-    return obj
 
 
 @dataclass(frozen=True)

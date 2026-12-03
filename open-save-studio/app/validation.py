@@ -78,3 +78,19 @@ def sanitize_filename(raw_name: str, fallback: str = "edited_save.json") -> str:
     if not cleaned:
         return fallback
     return cleaned[:120]
+
+
+def parse_int_input(raw: Any) -> Any:
+    """Convert clean integer text like '42' or '-5' into int; otherwise keep raw for validation."""
+    if is_strict_int(raw):
+        return raw
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if re.fullmatch(r"[+-]?[0-9]+", text):
+            try:
+                return int(text, 10)
+            except ValueError:
+                return raw
+    return raw
