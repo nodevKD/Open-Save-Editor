@@ -1,0 +1,12 @@
+{
+  "format": "OpenSave Demo 1",
+  "version": 1,
+  "player": {
+    "name": "Example",
+    "level": 3,
+    "experience": 120
+  },
+  "inventory": {
+    "coins": 25
+  }
+}

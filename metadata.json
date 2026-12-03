@@ -1,0 +1,6 @@
+{
+  "name": "Open Save Studio",
+  "description": "A safe, local-first, plugin-based game save inspector and editor with timestamped backups, validation, and opt-in format research.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
